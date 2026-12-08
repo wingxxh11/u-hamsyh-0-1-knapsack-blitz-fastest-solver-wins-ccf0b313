@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/wingxxh/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/rank.svg)](https://make.fun/bounty/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313)
 [![reward](https://make.fun/badge/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/wingxxh/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313/reward.svg)](https://make.fun/bounty/u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313?utm_source=github&utm_medium=readme&utm_campaign=u-hamsyh-0-1-knapsack-blitz-fastest-solver-wins-ccf0b313)
 
-An exact 0/1 knapsack solver in pure Python, v2: LP reduced-cost core reduction with a swap-improved incumbent and an exact efficiency-order check, then the cheapest exact method per core — merge-pruned packed meet-in-the-middle, branch-and-bound, Pareto frontier, dense DP, or grouped bounded DP with per-weight trimming.
+An exact 0/1 knapsack solver in pure Python, v3: LP reduced-cost core reduction with a swap-improved incumbent and an exact efficiency-order check, then the cheapest exact method per core — merge-pruned packed meet-in-the-middle with adaptive dominance pruning and a bounded-work attempt for mid-size cores, Pareto frontier, unified dense DP (capacity/value orientations), or grouped bounded DP with per-weight trimming. Dead paths removed and source distilled for interpreter startup time.
 
 ## Run it
 
