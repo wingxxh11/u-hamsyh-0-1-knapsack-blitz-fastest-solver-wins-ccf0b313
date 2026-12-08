@@ -1,192 +1,168 @@
-"""Exact 0/1 knapsack batch solver (fastest-solver bounty).
+# Exact 0/1 knapsack batch solver: cheapest exact method per core
+# (DP, MITM, bitset, Pareto) after reduced-cost core reduction,
+# under deterministic work-budget guards with exact fallbacks.
 
-Every case meets one of four bounds (small n*W, small n*total-value,
-n <= 30, or everything fits), so the solver picks per case the
-cheapest exact method: all-fit shortcut, equal-weight trimming, a
-unified capacity/value DP (sign trick), core reduction by
-reduced-cost fixing against the LP bound, and meet-in-the-middle
-with dominance-pruned merge rounds chosen over DP by a cost model.
-With two command-line arguments they name the input and output
-files; otherwise the single file in /input is read and the matching
-file in /output is written.
-"""
-
+import gc
 import os
 import sys
-from itertools import accumulate
-from operator import itemgetter
 
-_first = itemgetter(0)
-_second = itemgetter(1)
+gc.disable()
+bisect_right = None
 
+# Calibrated rates in ns per counted operation (DP cell 46,
+# enum key 35, join key 450, Pareto key 70, bitset limb 3),
+# measured on the stress cores; dispatch needs only ratios.
+# A probe may waste at most its share of the fallback's cost.
+#
+# Startup trim (v5.1): the core-solving functions below are
+# compiled lazily on first use (_install, called from
+# solve_case once a case passes the all-fit shortcuts), so
+# batches solved entirely by the inline small-case path or the
+# all-fit shortcuts never pay their compile time.  Semantics,
+# dispatch, and guard budgets are unchanged; the deferred
+# source is exec'd into this module's globals exactly once.
 
-def dp_solve(items, cap):
-    """Exact DP; items are (weight, value) pairs with weight, value >= 1.
-
-    One loop body serves both orientations: capacity DP maximises
-    value with steps (w, +v); value DP maximises negated weight with
-    steps (v, -w) and reads off the largest fitting value.
-    """
-    total_v = 0
-    for _, v in items:
-        total_v += v
-    if cap <= total_v:
-        steps = items
-        size = cap
-        by_value = False
-    else:
-        steps = [(v, -w) for w, v in items]
-        size = total_v
-        by_value = True
-    neg = -10 ** 30
-    dp = [0] + [neg] * size if by_value else [0] * (size + 1)
+_DEFERRED = r'''
+def dp_solve(items, cap, total_v):
+    steps, size, by_value = (items, cap, False) if cap <= total_v \
+        else ([(v, -w) for w, v in items], total_v, True)
+    dp = [0] + [-1000000000000000000000000000000] * size \
+        if by_value else [0] * (size + 1)
     for a, b in steps:
-        dp[a:] = [x if x >= y + b else y + b for x, y in zip(dp[a:], dp)]
-    if not by_value:
-        return dp[cap]
-    room = -cap
-    for j in range(size, -1, -1):
-        if dp[j] >= room:
-            return j
-    return 0
+        if a <= size:
+            dp[a:] = [y + b if y + b > x else x
+                      for x, y in zip(dp[a:], dp)]
+    return dp[cap] if not by_value else \
+        next((j for j in range(size, -1, -1) if dp[j] >= -cap), 0)
 
 
-SHIFT = 48
-MASK = (1 << SHIFT) - 1
-
-
-def _prune_keys(merged):
-    """Drop dominated subset keys from a sorted packed-key list.
-
-    A subset sum packs as (weight << SHIFT) | value; a case's total
-    value is at most 20000 * 10**9 < 2**48, so value sums never
-    carry into the weight field and keys sort by weight, then value.
-    """
-    out = []
-    append = out.append
-    best_v = -1
-    last_w = -1
-    for x in merged:
-        v = x & MASK
-        if v > best_v:
-            w = x >> SHIFT
-            if w == last_w:
-                out[-1] = x
-            else:
-                append(x)
-                last_w = w
-            best_v = v
-    return out
-
-
-def _enum_frontier(items, cap, budget):
-    """All nondominated subset sums of items within cap, as packed keys.
-
-    Merge rounds: each item doubles the list with a capacity-filtered
-    shifted copy (adding a constant keeps it sorted), Timsort merges
-    the two sorted runs, and a scan drops dominated keys.  When
-    pruning stops paying (two large rounds keep over 90% of keys)
-    the scan is skipped and rounds only merge; the query reads
-    prefix-maximum values off the sorted keys.  Returns None past
-    the work budget (subset keys touched), for DP fallback.
-    """
+def _enum_frontier(items, cap, shift, mask, budget, abort_ns,
+                   prune_always=False):
+    # Sorted packed subset keys within cap; returns (None, work)
+    # past the hard budget or the projected-completion abort.
+    global bisect_right
+    if bisect_right is None:
+        from _bisect import bisect_right
     cur = [0]
-    work = 0
+    work = strikes = 0
     plain = False
-    strikes = 0
+    find = bisect_right
+    rem = len(items)
     for wi, vi in items:
-        ki = (wi << SHIFT) | vi
-        lim = ((cap - wi + 1) << SHIFT) - 1
-        shifted = [x + ki for x in cur if x <= lim]
+        rem -= 1
+        ki = (wi << shift) | vi
+        lim = ((cap - wi + 1) << shift) - 1
+        shifted = [x + ki for x in cur[:find(cur, lim)]]
         work += len(cur) + len(shifted)
         if work > budget:
-            return None
-        merged = cur + shifted
-        merged.sort()
-        if plain:
-            cur = merged
-            continue
-        out = _prune_keys(merged)
-        if len(merged) >= 512 and len(out) * 10 > len(merged) * 9:
-            strikes += 1
-            if strikes >= 2:
-                plain = True
-        elif len(out) * 10 <= len(merged) * 9:
-            strikes = 0
-        cur = out
-    return cur
+            return None, work
+        cur.extend(shifted)
+        cur.sort()
+        if not plain:
+            out = []
+            append = out.append
+            best_v = last_w = -1
+            for x in cur:
+                v = x & mask
+                if v > best_v:
+                    w = x >> shift
+                    if w == last_w:
+                        out[-1] = x
+                    else:
+                        append(x)
+                        last_w = w
+                    best_v = v
+            m = len(cur)
+            if len(out) * 10 > m * 9:
+                if not prune_always and m >= 512:
+                    strikes += 1
+                    plain = strikes >= 2 or m >= 2048
+            else:
+                strikes = 0
+            cur = out
+        if abort_ns is not None and (work + rem * 2 * len(cur)) * 35 \
+                + len(cur) * 450 > abort_ns:
+            return None, work
+    return cur, work
 
 
-def mitm_solve(items, cap, budget):
-    """Meet in the middle; None when the enumeration budget runs out.
-
-    Items are dealt heaviest-first into the two halves so both
-    enumerations meet the capacity filter early and stay balanced.
-    """
+def mitm_solve(items, cap, shift, mask, budget, abort_ns):
+    # Heaviest half first; both enumerations share one budget.
+    n = len(items)
     by_weight = sorted(items, key=lambda p: p[0], reverse=True)
-    left = _enum_frontier(by_weight[0::2], cap, budget)
-    if left is None:
+    first_items, second_items = (by_weight[:n // 2], by_weight[n // 2:]) \
+        if n >= 8 else (by_weight[0::2], by_weight[1::2])
+    second, work = _enum_frontier(
+        second_items, cap, shift, mask, budget, abort_ns)
+    if second is None:
         return None
-    right = _enum_frontier(by_weight[1::2], cap, budget)
-    if right is None:
+    first, work = _enum_frontier(
+        first_items, cap, shift, mask, budget - work, abort_ns)
+    if first is None:
         return None
-    best = 0
-    p = 0
-    rlen = len(right)
-    rweights = [x >> SHIFT for x in right]
-    rvalues = list(accumulate([x & MASK for x in right], max))
-    for x in reversed(left):
-        limit = cap - (x >> SHIFT)
-        while p + 1 < rlen and rweights[p + 1] <= limit:
-            p += 1
-        cand = (x & MASK) + rvalues[p]
-        if cand > best:
-            best = cand
-    return best
+    if len(first) > len(second):
+        first, second = second, first
+    weights = [x >> shift for x in second]
+    values = []
+    append = values.append
+    best_v = 0
+    for x in second:
+        v = x & mask
+        if v > best_v:
+            best_v = v
+        append(best_v)
+    find = bisect_right
+    return max([(x & mask) + values[find(weights, cap - (x >> shift)) - 1]
+                for x in first])
+
+
+def _core_shape(core, cap):
+    n = len(core)
+    sum_v = sum([v for _, v in core])
+    bound_f = min(cap, sum_v) + 1
+    dense = n * bound_f
+    half = (n + 1) // 2
+    if half < 31:
+        bound_f = min(bound_f, 1 << half)
+    mitm_pred = bound_f * (4 * half * 35 + 450)
+    pred = min(mitm_pred, 2 * n * bound_f * 70,
+               dense * 46 if dense <= 4_000_000 else mitm_pred)
+    return sum_v, dense, bound_f, pred
 
 
 def _lower_bound(order, cap, swaps=False):
-    """Greedy lower bound in efficiency order, then cheap repairs.
-
-    Greedy-skip is improved by forcing the break item in and
-    refilling.  With swaps=True, iterated one-for-one swaps and
-    drop-one-refill passes near the break raise it further; core
-    reduction runs that only when the core stays large without it.
-    """
-    room = cap
-    z = 0
-    taken = [False] * len(order)
+    n = len(order)
+    room, z, pw, b = cap, 0, 0, -1
+    taken = [False] * n if swaps else None
     for i, (w, v) in enumerate(order):
+        if b < 0:
+            if pw + w > cap:
+                b = i
+            else:
+                pw += w
         if w <= room:
             room -= w
             z += v
-            taken[i] = True
-    pw = 0
-    b = 0
-    for w, v in order:
-        if pw + w > cap:
-            break
-        pw += w
-        b += 1
-    if b < len(order) and order[b][0] <= cap:
+            if swaps:
+                taken[i] = True
+    if 0 <= b < n and order[b][0] <= cap:
         wb, vb = order[b]
-        room_b = cap - wb
-        z_b = vb
-        taken_b = [False] * len(order)
-        taken_b[b] = True
+        room_b, z_b = cap - wb, vb
+        taken_b = [False] * n if swaps else None
+        if swaps:
+            taken_b[b] = True
         for i, (w, v) in enumerate(order):
             if i != b and w <= room_b:
                 room_b -= w
                 z_b += v
-                taken_b[i] = True
+                if swaps:
+                    taken_b[i] = True
         if z_b > z:
-            z = z_b
-            taken = taken_b
-            room = room_b
+            z, taken, room = z_b, taken_b, room_b
     if swaps:
         for _pass in range(3):
             improved = False
-            cand = [j for j in range(len(order)) if taken[j]][-40:]
+            cand = [j for j, t in enumerate(taken) if t][-40:]
             for i, (w, v) in enumerate(order):
                 if taken[i]:
                     continue
@@ -197,38 +173,17 @@ def _lower_bound(order, cap, swaps=False):
                     improved = True
                     continue
                 need = w - room
-                swap_j = -1
-                swap_v = v
+                sj, sv = -1, v
                 for j in cand:
                     if taken[j]:
                         wj, vj = order[j]
-                        if wj >= need and vj < swap_v:
-                            swap_j = j
-                            swap_v = vj
-                if swap_j >= 0:
-                    taken[swap_j] = False
+                        if wj >= need and vj < sv:
+                            sj, sv = j, vj
+                if sj >= 0:
+                    taken[sj] = False
                     taken[i] = True
-                    room += order[swap_j][0] - w
-                    z += v - swap_v
-                    improved = True
-            cand = [j for j in range(len(order)) if taken[j]][-40:]
-            for j in cand:
-                if not taken[j]:
-                    continue
-                wj, vj = order[j]
-                room2 = room + wj
-                z2 = z - vj
-                taken2 = taken[:]
-                taken2[j] = False
-                for i, (w, v) in enumerate(order):
-                    if not taken2[i] and w <= room2:
-                        taken2[i] = True
-                        room2 -= w
-                        z2 += v
-                if z2 > z:
-                    z = z2
-                    taken = taken2
-                    room = room2
+                    room += order[sj][0] - w
+                    z += v - sv
                     improved = True
             if not improved:
                 break
@@ -236,68 +191,42 @@ def _lower_bound(order, cap, swaps=False):
 
 
 def core_reduce(items, cap):
-    """Fix items by reduced cost; return (fixed, core, core_cap, z).
-
-    Items sort by decreasing efficiency v/w (float sort repaired to
-    exact order by cross-multiplication).  With break item b, LP
-    value L = pv + rem*vb/wb and lower bound z, a prefix item is
-    fixed in when every solution without it scores < z + 1, a suffix
-    item fixed out symmetrically; both tests are exact integer
-    comparisons.  The caller answers max(z, fixed + core optimum):
-    any solution beating z respects every fixing, and z is
-    attainable.  Fixing repeats on the shrinking core until stable.
-    """
     order = sorted(items, key=lambda p: p[1] / p[0], reverse=True)
     for i in range(1, len(order)):
         j = i
-        while j > 0 and order[j][1] * order[j - 1][0] > order[j - 1][1] * order[j][0]:
+        while j > 0 and order[j][1] * order[j - 1][0] \
+                > order[j - 1][1] * order[j][0]:
             order[j], order[j - 1] = order[j - 1], order[j]
             j -= 1
     z = _lower_bound(order, cap)
     fixed_total, core, core_cap, z = _fix_rounds(order, cap, z)
-    if len(core) > 24:
+    if len(core) > 24 and _core_shape(core, core_cap)[3] > 4_000_000:
         z_swap = _lower_bound(order, cap, swaps=True)
         if z_swap > z:
             fixed_total, core, core_cap, z = _fix_rounds(order, cap, z_swap)
     if len(core) > 24 and 56 < len(order) <= 3000:
-        z_win = _window_bound(order, cap)
-        if z_win > z:
-            fixed_total, core, core_cap, z = _fix_rounds(order, cap, z_win)
+        core_pred = _core_shape(core, core_cap)[3]
+        if core_pred > 6_000_000:
+            z_win = _window_bound(order, cap, core_pred)
+            if z_win > z:
+                fixed_total, core, core_cap, z = _fix_rounds(order, cap, z_win)
     return fixed_total, core, core_cap, z
 
 
-def _window_bound(order, cap):
-    """Lower bound from solving a break-neighbourhood window exactly.
-
-    The window holds the smallest-reduced-cost items (break item
-    included); prefix items outside it are taken, suffix items
-    dropped, and the window is solved exactly with the remaining
-    capacity.  On near-subset-sum instances this bound sits within
-    a few units of the LP value, where fixing needs it to bite.
-    """
-    pw = 0
-    b = 0
-    for w, v in order:
+def _window_bound(order, cap, core_pred):
+    pw = pv = 0
+    for b, (w, v) in enumerate(order):
         if pw + w > cap:
             break
         pw += w
-        b += 1
-    if b >= len(order):
-        return sum(map(_second, order))
+        pv += v
+    else:
+        return pv
     wb, vb = order[b]
-    ranked = []
-    for i, (w, v) in enumerate(order):
-        if i < b:
-            rc = v * wb - w * vb
-        elif i > b:
-            rc = w * vb - v * wb
-        else:
-            rc = 0
-        ranked.append((rc, i))
-    ranked.sort()
-    window_idx = set(i for _, i in ranked[:28])
-    base_w = 0
-    base_v = 0
+    ranked = sorted([(abs(v * wb - w * vb), i)
+                     for i, (w, v) in enumerate(order)])
+    window_idx = {i for _, i in ranked[:20]}
+    base_w = base_v = 0
     window = []
     for i, (w, v) in enumerate(order):
         if i in window_idx:
@@ -305,230 +234,206 @@ def _window_bound(order, cap):
         elif i < b:
             base_w += w
             base_v += v
-    return base_v + solve_core(window, cap - base_w)
+    window_cap = cap - base_w
+    if _core_shape(window, window_cap)[3] * 100 > core_pred * 25:
+        return -1
+    return base_v + solve_core(window, window_cap)
 
 
 def _fix_rounds(order, cap, z):
-    """Repeated reduced-cost fixing on a shrinking core."""
-    fixed_total = 0
-    core = order
-    core_cap = cap
+    fixed_total, core, core_cap = 0, order, cap
     for _round in range(4):
-        pw = 0
-        pv = 0
-        b = 0
-        for w, v in core:
+        pw = pv = 0
+        for b, (w, v) in enumerate(core):
             if pw + w > core_cap:
                 break
             pw += w
             pv += v
-            b += 1
-        if b >= len(core):
+        else:
             return fixed_total + pv, [], 0, z
         wb, vb = core[b]
         rem = core_cap - pw
         z_core = z - fixed_total
-        greedy_core = _lower_bound(core, core_cap)
-        if greedy_core > z_core:
-            z_core = greedy_core
-            z = fixed_total + greedy_core
+        if _round:
+            z_core = max(z_core, _lower_bound(core, core_cap))
+            z = fixed_total + z_core
         new_core = []
-        round_fixed = 0
-        round_weight = 0
+        round_fixed = round_weight = 0
+        base = (z_core + 1 - pv) * wb
         for i, (w, v) in enumerate(core):
-            if i < b:
-                if (rem + w) * vb < (z_core + 1 - pv + v) * wb:
-                    round_fixed += v
-                    round_weight += w
-                    continue
-            elif i > b:
-                if (rem - w) * vb < (z_core + 1 - pv - v) * wb:
-                    continue
-            new_core.append((w, v))
+            if i < b and (rem + w) * vb < base + v * wb:
+                round_fixed += v
+                round_weight += w
+            elif i <= b or (rem - w) * vb >= base - v * wb:
+                new_core.append((w, v))
         fixed_total += round_fixed
         core_cap -= round_weight
-        if len(new_core) == len(core):
-            core = new_core
-            break
+        same = len(new_core) == len(core)
         core = new_core
+        if same:
+            break
     return fixed_total, core, core_cap, z
 
 
 def solve_core(core, cap):
-    """Cheapest exact method for a reduced core, by a cost model.
-
-    A DP cell costs roughly 48 ns and an enumeration key roughly
-    120 ns.  Meet-in-the-middle runs when its estimated key count
-    (half-size times the frontier bound min(2**half, cap + 1, total
-    value + 1)) beats the DP cell count at that rate, or as a
-    budgeted probe when DP is expensive; aborts fall back to DP.
-    """
+    # Predicted wall times choose the method; probes are capped at
+    # a share of the bound-guaranteed fallback's predicted cost.
     n = len(core)
-    if n == 0:
-        return 0
-    if n == 1:
-        w, v = core[0]
-        return v if w <= cap else 0
-    sum_w = 0
-    sum_v = 0
-    for w, v in core:
-        sum_w += w
-        sum_v += v
-    if sum_w <= cap:
+    sum_v, dense, bound_f, _ = _core_shape(core, cap)
+    if sum([w for w, _ in core]) <= cap:
         return sum_v
-    dense = n * (cap + 1)
-    dense_v = n * (sum_v + 1)
-    if dense_v < dense:
-        dense = dense_v
-    half = n // 2
-    bound = cap + 1
-    if sum_v + 1 < bound:
-        bound = sum_v + 1
-    subsets = 1 << half
-    if subsets < bound:
-        bound = subsets
-    work_est = 4 * half * bound
-    if work_est * 5 < dense * 2:
-        ans = mitm_solve(core, cap, max(work_est, 2048))
+    half = (n + 1) // 2
+    dp_feasible = dense <= 4_000_000
+    dp_pred = dense * 46
+    mitm_pred = bound_f * (4 * half * 35 + 450)
+    pareto_pred = 2 * n * bound_f * 70
+    subset_limited = half < 31 and (1 << half) <= bound_f
+    bitset_pred = 3 * n * (cap // 30 + 1)
+    bitset_feasible = cap <= 8_000_000 and bitset_pred <= 120_000_000
+    fallback_pred = min(mitm_pred, pareto_pred,
+                        dp_pred if dp_feasible else mitm_pred)
+    shift = sum_v.bit_length() or 1
+    mask = (1 << shift) - 1
+    if bitset_feasible and bitset_pred <= fallback_pred:
+        w0, v0 = core[0]
+        if all(v * w0 == w * v0 for w, v in core):
+            bits, keep = 1, (1 << (cap + 1)) - 1
+            for w, _ in core:
+                bits = (bits | (bits << w)) & keep
+            return (bits.bit_length() - 1) * v0 // w0
+    full = 8 * half * bound_f + 4096
+    if dp_feasible:
+        if subset_limited and mitm_pred <= dp_pred:
+            ans = mitm_solve(core, cap, shift, mask, full, None)
+            if ans is not None:
+                return ans
+        elif dp_pred > 1_500_000 and half <= 25 \
+                and mitm_pred <= 2 * dp_pred:
+            ans = mitm_solve(core, cap, shift, mask,
+                             dp_pred // 140 + 4096, dp_pred)
+            if ans is not None:
+                return ans
+    else:
+        pareto_budget = 2 * n * bound_f + 1024
+        if mitm_pred <= pareto_pred:
+            ans = mitm_solve(core, cap, shift, mask, full, None)
+            if ans is None:
+                keys, _ = _enum_frontier(core, cap, shift, mask,
+                                         pareto_budget, None,
+                                         prune_always=True)
+                ans = None if keys is None else keys[-1] & mask
+        else:
+            keys, _ = _enum_frontier(core, cap, shift, mask,
+                                     pareto_budget, None,
+                                     prune_always=True)
+            ans = None if keys is None else keys[-1] & mask
+            if ans is None:
+                ans = mitm_solve(core, cap, shift, mask, full, None)
         if ans is not None:
             return ans
-    elif dense > 60000:
-        # The frontier bound overestimates correlated cores badly
-        # (frontiers near 1000 against a cap bound near 8000), so
-        # probe MITM with a budget whose waste stays under the DP
-        # cost it might replace.
-        budget = dense // 6
-        if n <= 30 and dense > 600000:
-            budget = 10 ** 18
-        ans = mitm_solve(core, cap, budget)
-        if ans is not None:
-            return ans
-    return dp_solve(core, cap)
+    return dp_solve(core, cap, sum_v)
+
+
+def _trim_groups(pairs, cap):
+    out = []
+    for w, vs in pairs:
+        k = cap // w
+        if k < len(vs):
+            vs.sort(reverse=True)
+            vs = vs[:k]
+        out.extend([(w, v) for v in vs])
+    return out
 
 
 def trim_equal_weights(items, cap):
-    """Keep only the best floor(cap/w) values of each weight w.
-
-    Any feasible set uses at most floor(cap/w) items of weight w,
-    and swapping its choices for the highest values of that weight
-    never hurts, so trimming keeps the same optimum.  Applied only
-    when it removes at least 40% of the items.
-    """
+    if len({w for w, _ in items}) * 5 > len(items) * 3:
+        return items
     groups = {}
+    setdefault = groups.setdefault
     for w, v in items:
-        groups.setdefault(w, []).append(v)
-    kept = 0
-    for w, vs in groups.items():
-        k = cap // w
-        kept += k if k < len(vs) else len(vs)
+        setdefault(w, []).append(v)
+    kept = sum(min(cap // w, len(vs)) for w, vs in groups.items())
     if kept * 5 >= len(items) * 3:
         return items
-    out = []
-    for w, vs in groups.items():
-        k = cap // w
-        if k >= len(vs):
-            out.extend((w, v) for v in vs)
-        else:
-            vs.sort(reverse=True)
-            out.extend((w, v) for v in vs[:k])
-    return out
+    return _trim_groups(groups.items(), cap)
 
 
 def _grouped_items(ws, vs, cap):
-    """Equal-weight trimming straight from parallel lists.
-
-    For a small capacity the weight groups are list slots indexed by
-    weight, which beats a dict pass over tens of thousands of items.
-    Returns the trimmed (weight, value) items.
-    """
     groups = [[] for _ in range(cap + 1)]
+    appends = [g.append for g in groups]
     for w, v in zip(ws, vs):
         if w <= cap and v > 0:
-            groups[w].append(v)
-    out = []
-    for w in range(1, cap + 1):
-        group = groups[w]
-        if not group:
-            continue
-        k = cap // w
-        if k >= len(group):
-            out.extend((w, v) for v in group)
-        else:
-            group.sort(reverse=True)
-            out.extend((w, v) for v in group[:k])
-    return out
+            appends[w](v)
+    return _trim_groups(((w, groups[w]) for w in range(1, cap + 1)
+                         if groups[w]), cap)
 
 
-def solve_case(ws, vs, cap):
-    """Exact optimum for one case from parallel weight/value lists."""
-    if sum(ws) <= cap:
-        return sum(vs)
-    if cap >= 10 ** 9 and len(ws) >= 1000:
-        if sum(w for w in ws if w <= cap) <= cap:
-            return sum(v for w, v in zip(ws, vs) if w <= cap)
-    if cap <= 512 and len(ws) >= 2000:
-        usable = _grouped_items(ws, vs, cap)
-        if not usable:
-            return 0
-        sum_v = sum(map(_second, usable))
-        n = len(usable)
-        if n * (cap + 1) <= 6000 or n * (sum_v + 1) <= 6000:
-            return dp_solve(usable, cap)
-        fixed_value, core, core_cap, z = core_reduce(usable, cap)
-        ans = fixed_value + solve_core(core, core_cap)
-        return ans if ans >= z else z
-    usable = [(w, v) for w, v in zip(ws, vs) if w <= cap and v > 0]
+def _solve_case_rest(ws, vs, cap):
+    grouped = cap <= 512 and len(ws) >= 2000
+    usable = _grouped_items(ws, vs, cap) if grouped else \
+        [(w, v) for w, v in zip(ws, vs) if w <= cap and v > 0]
     if not usable:
         return 0
-    sum_w = sum(map(_first, usable))
-    sum_v = sum(map(_second, usable))
+    sum_w = sum([w for w, _ in usable])
+    sum_v = sum([v for _, v in usable])
     if sum_w <= cap:
         return sum_v
     n = len(usable)
-    if n * (cap + 1) <= 6000 or n * (sum_v + 1) <= 6000:
-        return dp_solve(usable, cap)
-    usable = trim_equal_weights(usable, cap)
+    if n * (min(cap, sum_v) + 1) <= 6000:
+        return dp_solve(usable, cap, sum_v)
+    if not grouped:
+        usable = trim_equal_weights(usable, cap)
     fixed_value, core, core_cap, z = core_reduce(usable, cap)
-    ans = fixed_value + solve_core(core, core_cap)
-    return ans if ans >= z else z
+    return max(z, fixed_value + solve_core(core, core_cap))
+'''
+
+
+def _install():
+    global _DEFERRED
+    if _DEFERRED is not None:
+        exec(_DEFERRED, globals())
+        _DEFERRED = None
+
+
+def solve_case(ws, vs, cap):
+    if sum(ws) <= cap:
+        return sum(vs)
+    if cap >= 1000000000 and len(ws) >= 1000:
+        if sum([w for w in ws if w <= cap]) <= cap:
+            return sum([v for w, v in zip(ws, vs) if w <= cap])
+    _install()
+    return _solve_case_rest(ws, vs, cap)
 
 
 def solve_batch(nums):
-    """Solve every case in a flat integer list; return answer lines.
-
-    Tiny cases (the 1500-case small-random family) are solved inline
-    on the flat list to avoid slice and call overhead per case.
-    """
     answers = []
     append = answers.append
-    shift = SHIFT
-    mask = MASK
+    and_mask = (281474976710655).__and__
     i = 1
     cases = nums[0] if nums else 0
     for _ in range(cases):
-        n = nums[i]
-        cap = nums[i + 1]
+        n, cap = nums[i], nums[i + 1]
         i += 2
         j = i + 2 * n
-        if cap <= 96 and n <= 13:
-            subs = [0]
-            extend = subs.extend
-            for k in range(i, j, 2):
-                w = nums[k]
-                v = nums[k + 1]
-                if 1 <= w <= cap and v > 0:
-                    ki = (w << shift) | v
-                    lim = ((cap - w + 1) << shift) - 1
-                    extend([x + ki for x in subs if x <= lim])
-            append(str(max(x & mask for x in subs)))
-        elif cap <= 96 and n <= 20:
-            dp = [0] * (cap + 1)
-            for k in range(i, j, 2):
-                w = nums[k]
-                v = nums[k + 1]
-                if 1 <= w <= cap and v > 0:
-                    dp[w:] = [x if x >= y + v else y + v for x, y in zip(dp[w:], dp)]
-            append(str(dp[cap]))
+        if cap <= 96 and n <= 20:
+            if n <= 10:
+                subs = [0]
+                extend = subs.extend
+                for k in range(i, j, 2):
+                    w, v = nums[k], nums[k + 1]
+                    if 1 <= w <= cap and v > 0:
+                        ki = (w << 48) | v
+                        lim = ((cap - w + 1) << 48) - 1
+                        extend([x + ki for x in subs if x <= lim])
+                append(str(max(map(and_mask, subs))))
+            else:
+                dp = [0] * (cap + 1)
+                for k in range(i, j, 2):
+                    w, v = nums[k], nums[k + 1]
+                    if 1 <= w <= cap and v > 0:
+                        dp[w:] = [y + v if y + v > x else x
+                                  for x, y in zip(dp[w:], dp)]
+                append(str(dp[cap]))
         else:
             append(str(solve_case(nums[i:j:2], nums[i + 1:j:2], cap)))
         i = j
@@ -538,23 +443,17 @@ def solve_batch(nums):
 def main():
     args = sys.argv[1:]
     if len(args) >= 2:
-        in_path, out_path = args[0], args[1]
-    elif len(args) == 1:
+        in_path, out_path = args[:2]
+    elif args:
         in_path = args[0]
         out_path = in_path.rsplit(".", 1)[0] + ".out"
     else:
-        names = [name for name in os.listdir("/input") if name.endswith(".in")]
-        names.sort()
+        names = sorted(n for n in os.listdir("/input") if n.endswith(".in"))
         in_path = "/input/" + names[0]
         out_path = "/output/" + names[0][:-3] + ".out"
-    with open(in_path, "rb") as fh:
-        data = fh.read()
-    nums = list(map(int, data.split()))
+    nums = list(map(int, open(in_path, "rb").read().split()))
     answers = solve_batch(nums)
-    with open(out_path, "w") as fh:
-        fh.write("\n".join(answers))
-        if answers:
-            fh.write("\n")
+    open(out_path, "w").write("\n".join(answers) + ("\n" if answers else ""))
 
 
 if __name__ == "__main__":
