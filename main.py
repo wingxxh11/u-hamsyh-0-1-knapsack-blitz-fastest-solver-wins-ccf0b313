@@ -100,9 +100,7 @@ def bnb(items, W, node_cap):
     it = sorted(items, key=lambda x: x[1] / x[0], reverse=True)
     n = len(it)
     ws = [x[0] for x in it]; vs = [x[1] for x in it]
-    pw = [0] * (n + 1); pv = [0] * (n + 1)
-    for i in range(n):
-        pw[i + 1] = pw[i] + ws[i]; pv[i + 1] = pv[i] + vs[i]
+    pw = [0] + list(accumulate(ws)); pv = [0] + list(accumulate(vs))
     inc = [False] * n
     cw = 0; cv = 0
     for i in range(n):
@@ -253,9 +251,7 @@ def solve_case(items, W):
     # core reduction
     it = sorted(items, key=lambda x: x[1] / x[0], reverse=True)
     ws = [x[0] for x in it]; vs = [x[1] for x in it]
-    pw = [0] * (n + 1); pv = [0] * (n + 1)
-    for i in range(n):
-        pw[i + 1] = pw[i] + ws[i]; pv[i + 1] = pv[i] + vs[i]
+    pw = [0] + list(accumulate(ws)); pv = [0] + list(accumulate(vs))
     inc = [False] * n
     cw = 0; cv = 0
     for i in range(n):
