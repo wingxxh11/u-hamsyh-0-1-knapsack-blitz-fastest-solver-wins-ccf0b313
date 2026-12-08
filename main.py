@@ -1,214 +1,422 @@
-import sys;import os;from operator import add,itemgetter,mul,ge;from itertools import repeat,accumulate;from bisect import bisect_right,bisect_left;g=(1<<45)-1;d=45;o=itemgetter(0);l=itemgetter(1)
-def mitm_small(items,k):
- l=len(items)//2;e=[(0,0)]
- for f,g in items[:l]:e+=[(c,b+g)for a,b in e if(c:=(a+f))<=k]
- d=[(0,0)]
- for f,g in items[l:]:d+=[(c,b+g)for a,b in d if(c:=(a+f))<=k]
- d.sort();m=[];n=[];o=-1
- for i,c in d:
-  if c>o:o=c;m.append(i);n.append(c)
- j=0
- for i,c in e:
-  p=c+n[bisect_right(m,k-i)-1]
-  if p>j:j=p
- return j
-def enum_merge_prune(t,u,n=None):
- o=u<<d|g;keys=[0];p=bisect_right;e=False;f=False;h=g;i=0
- for q,r in t:
-  keys+=list(map(add,keys,repeat(q<<d|r)));keys.sort();del keys[p(keys,o):]
-  if n is not None:
-   i+=len(keys)
-   if i>n:return None
-  if not f and len(keys)>4096:
-   f=True;a=-1;j=0
-   for c in keys[::len(keys)//1024]:
-    b=c&h
-    if b>a:a=b;j+=1
-   e=j<512
-  if e:
-   a=-1;l=[];s=l.append
-   for c in keys:
-    b=c&h
-    if b>a:a=b;s(c)
-   keys=l
- return keys
-def mitm_packed(items,o,w=None):
- p=len(items)//2;q=enum_merge_prune(items[p:],o,w)
- if q is None:return None
- i=[];r=[];c=-1;x=i.append;y=r.append;f=g
- for a in q:
-  b=a&f
-  if b>c:c=b;x(a>>d);y(b)
- e=enum_merge_prune(items[:p],o,w)
- if e is None:return None
- if len(e)>2048:
-  c=-1;s=0
-  for a in e[::len(e)//1024]:
-   b=a&f
-   if b>c:c=b;s+=1
-  if s<614:
-   c=-1;t=[];z=t.append
-   for a in e:
-    b=a&f
-    if b>c:c=b;z(a)
-   e=t
- l=0;n=len(i)-1
- for a in e:
-  aa=o-(a>>d)
-  while i[n]>aa:n-=1
-  u=(a&f)+r[n]
-  if u>l:l=u
- return l
-def mitm(items,a,b=None):
- if len(items)<=20:return mitm_small(items,a)
- return mitm_packed(items,a,b)
-def sort_by_efficiency(items):
- d=sorted(items,key=lambda a:a[1]/a[0],reverse=True);b=[a[0]for a in d];c=[a[1]for a in d]
- if len(b)>1 and(not all(map(ge,map(mul,c,b[1:]),map(mul,c[1:],b)))):
-  e=len(b)
-  for g in range(e):
-   f=False
-   for a in range(e-1):
-    if c[a]*b[a+1]<c[a+1]*b[a]:b[a],b[a+1]=(b[a+1],b[a]);c[a],c[a+1]=(c[a+1],c[a]);f=True
-   if not f:break
- return(b,c)
-def improve_incumbent(c,f,z,j,l,q,ac):
- r=len(c)
- for ad in range(ac):
-  aa=z-l;a=[a for a in range(r)if j[a]];a.sort(key=lambda a:c[a]);ab=[c[a]for a in a];s=[0]*len(a);t=[0]*len(a);m=None;u=-1
-  for b in range(len(a)-1,-1,-1):
-   w=f[a[b]]
-   if m is None or w<m:m=w;u=b
-   s[b]=m;t[b]=u
-  o=0;g=-1;h=-1
-  for d in range(r):
-   if j[d]:continue
-   x=c[d]-aa
-   if x<=0:
-    if f[d]>o:o=f[d];g=d;h=-2
-    continue
-   b=bisect_left(ab,x)
-   if b<len(a):
-    y=f[d]-s[b]
-    if y>o:o=y;g=d;h=a[t[b]]
-  if g<0:break
-  if h>=0:j[h]=False;l-=c[h];q-=f[h]
-  j[g]=True;l+=c[g];q+=f[g]
-  for k in range(r):
-   if not j[k]and l+c[k]<=z:j[k]=True;l+=c[k];q+=f[k]
- return q
-def pareto(items,af,aa):
- d=[0];e=[0];ab=bisect_right;l=0;ac=len(items)
- for ad,(t,ae)in enumerate(items):
-  g=ab(d,af-t);u=list(map(add,d[:g],repeat(t)));m=list(map(add,e[:g],repeat(ae)));x=[];y=[];o=x.append;p=y.append;b=0;c=0;q=len(d);f=-1
-  while b<q and c<g:
-   h=d[b];r=u[c]
-   if h<r:a=e[b];b+=1;s=h
-   elif r<h:a=m[c];c+=1;s=r
-   else:
-    a=e[b];z=m[c]
-    if z>a:a=z
-    b+=1;c+=1;s=h
-   if a>f:f=a;o(s);p(a)
-  while b<q:
-   a=e[b]
-   if a>f:f=a;o(d[b]);p(a)
-   b+=1
-  while c<g:
-   a=m[c]
-   if a>f:f=a;o(u[c]);p(a)
-   c+=1
-  d=x;e=y;l+=q+g
-  if l>aa or l+len(d)*(ac-ad-1)>aa*1.25:return None
- return e[-1]
-def dp_solve(items,l,n,m):
- if m:d=n;b=[-10**18]*(d+1);b[0]=0;g=[(b,-a)for a,b in items]
- else:d=l;b=[0]*(d+1);g=items
- if d>=256:
-  for e,f in g:b[e:]=[b if b>=c+f else c+f for b,c in zip(b[e:],b)]
- else:
-  for e,f in g:
-   for h in range(d,e-1,-1):
-    i=b[h-e]+f
-    if i>b[h]:b[h]=i
- if m:
-  for j in range(d,-1,-1):
-   if b[j]>=-l:return j
-  return 0
- return b[d]
-def solve_core(b,c):
- d=len(b);f=sum(map(l,b));g=d*(c+1)if c<=4000000 else None;h=d*(f+1)if f<=4000000 else None;a=None
- if g is not None or h is not None:a=min((a for a in(g,h)if a is not None))
- if d<=32:
-  if a is None or(1<<(d+1)//2)*8<a:return mitm(b,c)
- if d<=44:
-  e=mitm(b,c,a//3 if a is not None else 1000000)
-  if e is not None:return e
- if a is None:return pareto(b,c,10**18)
- if a>80000:
-  e=pareto(b,c,min(int(a*0.2),2000000))
-  if e is not None:return e
- if h is not None and(g is None or h<g):return dp_solve(b,c,f,True)
- return dp_solve(b,c,f,False)
-def solve_case(items,h):
- g=len(items)
- if g<=20:return mitm_small(items,h)
- c,d=sort_by_efficiency(items);p=[0]+list(accumulate(c));q=[0]+list(accumulate(d));r=[False]*g;m=0;o=0
- for a in range(g):
-  if m+c[a]<=h:r[a]=True;m+=c[a];o+=d[a]
- f=improve_incumbent(c,d,h,r,m,o,20 if g<=300 else 5)if g<=2000 else o;e=bisect_right(p,h)-1;s=h-p[e]
- if q[e]+d[e]*s//c[e]<=f:return f
- t=c[e];u=d[e];x=(q[e]-f)*t+u*s;j=[];v=0;k=0
- for a in range(g):
-  if a==e:j.append((c[a],d[a]));continue
-  l=d[a]*t-u*c[a]
-  if l<0:l=-l
-  if l>=x:
-   if a<e:v+=c[a];k+=d[a]
-  else:j.append((c[a],d[a]))
- y=h-v
- if not j:return f if f>=k else k
- w=k+solve_core(j,y);return f if f>=w else w
-def solve_ws(d,f,a):
- if a==0 or not d:return 0
- g=len(d)
- if a>10**12 and sum(d)<=a:return sum(f)
- if a>10**11 and sum([b for b in d if b<=a])<=a:return sum([c for b,c in zip(d,f)if b<=a])
- if a<=4000 and g>=400:
-  j=2000 if g>2000 else g;m=[b for b,c in zip(d[:j],f[:j])if b<=a and c>0]
-  if len(m)*g//j>=400 and len(set(m))<=64:
-   h=[[]for a in range(a+1)]
-   for c,p in zip(d,f):
-    if c<=a and p>0:h[c].append(p)
-   u=sum(map(len,h));i=[(a,h[a])for a in range(1,a+1)if h[a]];q=len(i)
-   if q<=64 and u>=20*q:
-    r=0;s=0
-    for c,b in i:r+=c*len(b);e=a//c;s+=(len(b)if len(b)<e else e)*a
-    if r<=a:return sum((sum(a)for b,a in i))
-    if s<=2000000:
-     from heapq import nlargest;t=[];x=t.append
-     for c,b in i:
-      e=a//c
-      if len(b)>e:b=sorted(b,reverse=True)[:e]if e*8>=len(b)else nlargest(e,b)
-      for y in b:x((c,y))
-     return dp_solve(t,a,0,False)
- items=[(b,c)for b,c in zip(d,f)if b<=a and c>0]
- if not items:return 0
- if len(items)<=20:return mitm_small(items,a)
- if sum(map(o,items))<=a:return sum(map(l,items))
- return solve_case(items,a)
+"""Exact 0/1 knapsack batch solver (fastest-solver bounty).
+
+Reads a batch of knapsack cases and writes the exact optimum value for
+each case.  Every case meets at least one of four bounds (small n*W,
+small n*total-value, n <= 30, or everything fits), so the solver picks
+per case the cheapest exact method:
+
+* all-fit shortcut when the usable items fit together,
+* equal-weight trimming (keep only the best floor(W/w) values per weight),
+* a unified DP over capacities or over values (sign trick, one loop body),
+* core reduction: sort by efficiency, take the LP (fractional) bound and
+  a greedy lower bound, fix every item whose reduced cost cannot beat
+  the lower bound, then solve the small remaining core exactly,
+* meet-in-the-middle with dominance-pruned merge rounds and a
+  two-pointer query for small cores (bounded-work attempt up to 44),
+* a Pareto-frontier sweep with a work budget for larger cores.
+
+Input/output contract: with two command-line arguments they name the
+input and output files; otherwise the single file in /input is read
+and the matching file in /output is written.
+"""
+
+import os
+import sys
+
+
+def dp_solve(items, cap):
+    """Exact DP; items are (weight, value) pairs with weight, value >= 1.
+
+    One loop body serves both orientations through a sign trick:
+    capacity DP maximises value with steps (w, +v); value DP maximises
+    negated weight with steps (v, -w) and reads off the largest value
+    whose best (least) weight fits the capacity.
+    """
+    total_v = 0
+    for _, v in items:
+        total_v += v
+    if cap <= total_v:
+        steps = items
+        size = cap
+        by_value = False
+    else:
+        steps = [(v, -w) for w, v in items]
+        size = total_v
+        by_value = True
+    neg = -10 ** 30
+    dp = [0] + [neg] * size if by_value else [0] * (size + 1)
+    for a, b in steps:
+        dp[a:] = [x if x >= y + b else y + b for x, y in zip(dp[a:], dp)]
+    if not by_value:
+        return dp[cap]
+    room = -cap
+    for j in range(size, -1, -1):
+        if dp[j] >= room:
+            return j
+    return 0
+
+
+def _prune_sorted(merged):
+    """Drop dominated pairs from a weight-sorted (weight, value) list."""
+    out = []
+    append = out.append
+    best_v = -1
+    last_w = -1
+    for w, v in merged:
+        if v > best_v:
+            if w == last_w:
+                out[-1] = (w, v)
+            else:
+                append((w, v))
+                last_w = w
+            best_v = v
+    return out
+
+
+def _enum_frontier(items, cap, budget):
+    """All nondominated (weight, value) subset sums of items within cap.
+
+    Merge rounds: each item doubles the list with a capacity-filtered
+    shifted copy, the two sorted runs merge under Timsort, and a scan
+    drops dominated pairs.  When pruning stops paying (two rounds
+    keep over 90% of pairs) the enumeration switches to plain
+    accumulation with a single sort and prune at the end.  Returns
+    None when the work budget (subset keys touched) is exceeded, so
+    the caller can fall back to DP.
+    """
+    cur = [(0, 0)]
+    work = 0
+    plain = False
+    strikes = 0
+    for wi, vi in items:
+        shifted = [(w + wi, v + vi) for w, v in cur if w + wi <= cap]
+        work += len(cur) + len(shifted)
+        if work > budget:
+            return None
+        merged = cur + shifted
+        if plain:
+            cur = merged
+            continue
+        merged.sort()
+        out = _prune_sorted(merged)
+        if len(out) * 10 > len(merged) * 9:
+            strikes += 1
+            if strikes >= 2:
+                plain = True
+        else:
+            strikes = 0
+        cur = out
+    if plain:
+        cur.sort()
+        cur = _prune_sorted(cur)
+    return cur
+
+
+def mitm_solve(items, cap, budget):
+    """Meet in the middle; None when the enumeration budget runs out."""
+    half = len(items) // 2
+    left = _enum_frontier(items[:half], cap, budget)
+    if left is None:
+        return None
+    right = _enum_frontier(items[half:], cap, budget)
+    if right is None:
+        return None
+    best = 0
+    p = 0
+    rlen = len(right)
+    for wa, va in reversed(left):
+        limit = cap - wa
+        while p + 1 < rlen and right[p + 1][0] <= limit:
+            p += 1
+        cand = va + right[p][1]
+        if cand > best:
+            best = cand
+    return best
+
+
+def pareto_solve(items, cap, budget):
+    """Pareto-frontier sweep over all items; None past the work budget.
+
+    The budget is checked with a projection (work so far scaled by the
+    items remaining) so a frontier that will end too large aborts early
+    instead of paying the full sweep before falling back to DP.
+    """
+    cur = [(0, 0)]
+    work = 0
+    total = len(items)
+    for done, (wi, vi) in enumerate(items, 1):
+        shifted = [(w + wi, v + vi) for w, v in cur if w + wi <= cap]
+        work += len(cur) + len(shifted)
+        if work > budget or (done >= 3 and work * total // done > budget):
+            return None
+        merged = cur + shifted
+        merged.sort()
+        cur = _prune_sorted(merged)
+    return cur[-1][1]
+
+
+def _lower_bound(order, cap, swaps=False):
+    """Greedy lower bound in efficiency order, then cheap repairs.
+
+    Greedy-skip (take whatever still fits) is improved by forcing the
+    break item in and refilling.  With swaps=True, one-for-one swaps
+    then trade a taken item near the break for a heavier untaken one
+    of higher value; that pass costs more, so core reduction runs it
+    only when the core stays large without it.
+    """
+    room = cap
+    z = 0
+    taken = [False] * len(order)
+    for i, (w, v) in enumerate(order):
+        if w <= room:
+            room -= w
+            z += v
+            taken[i] = True
+    pw = 0
+    b = 0
+    for w, v in order:
+        if pw + w > cap:
+            break
+        pw += w
+        b += 1
+    if b < len(order) and order[b][0] <= cap:
+        wb, vb = order[b]
+        room_b = cap - wb
+        z_b = vb
+        taken_b = [False] * len(order)
+        taken_b[b] = True
+        for i, (w, v) in enumerate(order):
+            if i != b and w <= room_b:
+                room_b -= w
+                z_b += v
+                taken_b[i] = True
+        if z_b > z:
+            z = z_b
+            taken = taken_b
+            room = room_b
+    if swaps:
+        cand = [j for j in range(len(order)) if taken[j]][-40:]
+        for i, (w, v) in enumerate(order):
+            if taken[i]:
+                continue
+            if w <= room:
+                taken[i] = True
+                room -= w
+                z += v
+                continue
+            need = w - room
+            swap_j = -1
+            swap_v = v
+            for j in cand:
+                if taken[j]:
+                    wj, vj = order[j]
+                    if wj >= need and vj < swap_v:
+                        swap_j = j
+                        swap_v = vj
+            if swap_j >= 0:
+                taken[swap_j] = False
+                taken[i] = True
+                room += order[swap_j][0] - w
+                z += v - swap_v
+    return z
+
+
+def core_reduce(items, cap):
+    """Fix items by reduced cost; return (fixed, core, core_cap, z).
+
+    Items are sorted by decreasing efficiency v/w (float sort repaired
+    to exact order by adjacent cross-multiplication).  With break item
+    b, LP value L = pv + rem*vb/wb and lower bound z, a prefix item
+    is fixed in when every solution without it scores <= z, and a
+    suffix item is fixed out symmetrically; both tests are exact
+    integer comparisons.  Fixing at <= z is safe because the caller
+    answers max(z, fixed + core optimum): any solution beating z
+    respects every fixing, and z itself is attainable.  Fixing then
+    repeats on the shrinking core (its LP bound is tighter) until the
+    core stops shrinking.
+    """
+    order = sorted(items, key=lambda p: p[1] / p[0], reverse=True)
+    for i in range(1, len(order)):
+        j = i
+        while j > 0 and order[j][1] * order[j - 1][0] > order[j - 1][1] * order[j][0]:
+            order[j], order[j - 1] = order[j - 1], order[j]
+            j -= 1
+    z = _lower_bound(order, cap)
+    fixed_total, core, core_cap, z = _fix_rounds(order, cap, z)
+    if len(core) > 30:
+        z_swap = _lower_bound(order, cap, swaps=True)
+        if z_swap > z:
+            fixed_total, core, core_cap, z = _fix_rounds(order, cap, z_swap)
+    return fixed_total, core, core_cap, z
+
+
+def _fix_rounds(order, cap, z):
+    """Repeated reduced-cost fixing on a shrinking core."""
+    fixed_total = 0
+    core = order
+    core_cap = cap
+    for _round in range(4):
+        pw = 0
+        pv = 0
+        b = 0
+        for w, v in core:
+            if pw + w > core_cap:
+                break
+            pw += w
+            pv += v
+            b += 1
+        if b >= len(core):
+            return fixed_total + pv, [], 0, z
+        wb, vb = core[b]
+        rem = core_cap - pw
+        z_core = z - fixed_total
+        greedy_core = _lower_bound(core, core_cap)
+        if greedy_core > z_core:
+            z_core = greedy_core
+            z = fixed_total + greedy_core
+        new_core = []
+        round_fixed = 0
+        round_weight = 0
+        for i, (w, v) in enumerate(core):
+            if i < b:
+                if (rem + w) * vb <= (z_core - pv + v) * wb:
+                    round_fixed += v
+                    round_weight += w
+                    continue
+            elif i > b:
+                if (rem - w) * vb <= (z_core - pv - v) * wb:
+                    continue
+            new_core.append((w, v))
+        fixed_total += round_fixed
+        core_cap -= round_weight
+        if len(new_core) == len(core):
+            core = new_core
+            break
+        core = new_core
+    return fixed_total, core, core_cap, z
+
+
+def solve_core(core, cap):
+    """Cheapest exact method for a reduced core."""
+    n = len(core)
+    if n == 0:
+        return 0
+    sum_w = 0
+    sum_v = 0
+    for w, v in core:
+        sum_w += w
+        sum_v += v
+    if sum_w <= cap:
+        return sum_v
+    dense = n * (cap + 1)
+    dense_v = n * (sum_v + 1)
+    if dense_v < dense:
+        dense = dense_v
+    if n <= 30:
+        budget = dense // 3 if dense <= 4000000 else 10 ** 18
+        ans = mitm_solve(core, cap, budget)
+        if ans is not None:
+            return ans
+        return dp_solve(core, cap)
+    if n <= 44:
+        ans = mitm_solve(core, cap, dense // 3)
+        if ans is not None:
+            return ans
+    ans = pareto_solve(core, cap, dense // 5)
+    if ans is not None:
+        return ans
+    return dp_solve(core, cap)
+
+
+def trim_equal_weights(items, cap):
+    """Keep only the best floor(cap/w) values of each weight w.
+
+    Any feasible set uses at most floor(cap/w) items of weight w, and
+    swapping its choices for the highest values of that weight never
+    hurts, so the trimmed instance has the same optimum.  Applied
+    only when it removes at least 40% of the items.
+    """
+    groups = {}
+    for w, v in items:
+        groups.setdefault(w, []).append(v)
+    kept = 0
+    for w, vs in groups.items():
+        k = cap // w
+        kept += k if k < len(vs) else len(vs)
+    if kept * 5 >= len(items) * 3:
+        return items
+    out = []
+    for w, vs in groups.items():
+        k = cap // w
+        if k >= len(vs):
+            out.extend((w, v) for v in vs)
+        else:
+            vs.sort(reverse=True)
+            out.extend((w, v) for v in vs[:k])
+    return out
+
+
+def solve_case(ws, vs, cap):
+    """Exact optimum for one case from parallel weight/value lists."""
+    if sum(ws) <= cap:
+        return sum(vs)
+    usable = [(w, v) for w, v in zip(ws, vs) if w <= cap and v > 0]
+    if not usable:
+        return 0
+    sum_w = 0
+    sum_v = 0
+    for w, v in usable:
+        sum_w += w
+        sum_v += v
+    if sum_w <= cap:
+        return sum_v
+    n = len(usable)
+    if n * (cap + 1) <= 6000 or n * (sum_v + 1) <= 6000:
+        return dp_solve(usable, cap)
+    usable = trim_equal_weights(usable, cap)
+    fixed_value, core, core_cap, z = core_reduce(usable, cap)
+    ans = fixed_value + solve_core(core, core_cap)
+    return ans if ans >= z else z
+
+
+def solve_batch(nums):
+    """Solve every case in a flat integer list; return answer lines."""
+    answers = []
+    i = 1
+    cases = nums[0] if nums else 0
+    for _ in range(cases):
+        n = nums[i]
+        cap = nums[i + 1]
+        i += 2
+        j = i + 2 * n
+        ws = nums[i:j:2]
+        vs = nums[i + 1:j:2]
+        i = j
+        answers.append(str(solve_case(ws, vs, cap)))
+    return answers
+
+
 def main():
- if len(sys.argv)>=3:j=sys.argv[1];g=sys.argv[2]
- else:c=os.listdir('/input')[0];j='/input/'+c;l=c[:-3]if c.endswith('.in')else c;g='/output/'+l+'.out'
- with open(j,'rb')as d:m=d.read()
- b=list(map(int,m.split()))
- if not b:open(g,'w').close();return
- n=b[0];a=1;h=[];k=h.append
- for r in range(n):
-  e=b[a];o=b[a+1];a+=2
-  if e==0:k(0);continue
-  p=b[a:a+2*e:2];q=b[a+1:a+2*e:2];a+=2*e;k(solve_ws(p,q,o))
- with open(g,'w')as d:
-  d.write('\n'.join(map(str,h)))
-  if h:d.write('\n')
-if __name__=='__main__':main()
+    args = sys.argv[1:]
+    if len(args) >= 2:
+        in_path, out_path = args[0], args[1]
+    elif len(args) == 1:
+        in_path = args[0]
+        out_path = in_path.rsplit(".", 1)[0] + ".out"
+    else:
+        names = [name for name in os.listdir("/input") if name.endswith(".in")]
+        names.sort()
+        in_path = "/input/" + names[0]
+        out_path = "/output/" + names[0][:-3] + ".out"
+    with open(in_path, "rb") as fh:
+        data = fh.read()
+    nums = list(map(int, data.split()))
+    answers = solve_batch(nums)
+    with open(out_path, "w") as fh:
+        fh.write("\n".join(answers))
+        if answers:
+            fh.write("\n")
+
+
+if __name__ == "__main__":
+    main()
