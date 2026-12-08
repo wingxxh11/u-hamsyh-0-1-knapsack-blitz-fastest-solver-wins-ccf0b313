@@ -130,12 +130,12 @@ def bnb(items, W, node_cap):
 
 def pareto(items, W, iter_budget):
     ws = [0]; vs = [0]
-    br = bisect_right
+    br = bisect_right; ad = add; rp = repeat
     iters = 0
     for wt, val in items:
         k = br(ws, W - wt)
-        sw = list(map(add, ws[:k], repeat(wt)))
-        sv = list(map(add, vs[:k], repeat(val)))
+        sw = list(map(ad, ws[:k], rp(wt)))
+        sv = list(map(ad, vs[:k], rp(val)))
         nws = []; nvs = []
         aw = nws.append; av = nvs.append
         i = 0; j = 0; n = len(ws); m = k
@@ -171,8 +171,9 @@ def pareto(items, W, iter_budget):
 def dp_cap(items, W):
     dp = [0] * (W + 1)
     if W >= 200:
+        zp = zip
         for wt, val in items:
-            dp[wt:] = [a if a >= b + val else b + val for a, b in zip(dp[wt:], dp)]
+            dp[wt:] = [a if a >= b + val else b + val for a, b in zp(dp[wt:], dp)]
     else:
         for wt, val in items:
             for c in range(W, wt - 1, -1):
@@ -184,8 +185,9 @@ def dp_val(items, W, sv):
     INF = 10 ** 18
     dp = [INF] * (sv + 1); dp[0] = 0
     if sv >= 200:
+        zp = zip
         for wt, val in items:
-            dp[val:] = [a if a <= b + wt else b + wt for a, b in zip(dp[val:], dp)]
+            dp[val:] = [a if a <= b + wt else b + wt for a, b in zp(dp[val:], dp)]
     else:
         for wt, val in items:
             for c in range(sv, val - 1, -1):
@@ -339,6 +341,7 @@ def main():
     i = 1
     answers = []
     ap = answers.append
+    sc = solve_case; zp = zip
     for _ in range(T):
         N = ints[i]; W = ints[i + 1]; i += 2
         if N == 0:
@@ -348,8 +351,8 @@ def main():
         i += 2 * N
         if W == 0:
             ap(0); continue
-        items = [(w, v) for w, v in zip(ws0, vs0) if w <= W and v > 0]
-        ap(solve_case(items, W))
+        items = [(w, v) for w, v in zp(ws0, vs0) if w <= W and v > 0]
+        ap(sc(items, W))
     with open(outp, 'w') as f:
         f.write('\n'.join(map(str, answers)))
         if answers: f.write('\n')
