@@ -176,6 +176,7 @@ def solve_mitm(items, cap, shift, mask, budget, abort_ns):
 def core_shape(core, cap):
     n = len(core)
     sum_v = sum([v for _, v in core])
+    sum_w = sum([w for w, _ in core])
     bound = min(cap, sum_v) + 1
     dense = n * bound
     half = (n + 1) // 2
@@ -184,7 +185,7 @@ def core_shape(core, cap):
     mitm_cost = bound * (4 * half * 35 + 450)
     cheapest = min(mitm_cost, 2 * n * bound * 70,
                    dense * 46 if dense <= 4_000_000 else mitm_cost)
-    return sum_v, dense, bound, cheapest
+    return sum_v, dense, bound, cheapest, sum_w
 
 
 def greedy_bound(order, cap, with_swaps=False):
@@ -351,8 +352,8 @@ def solve_core(core, cap):
     # Pick the exact engine by predicted cost; MITM probes are
     # budget-capped at a share of the guaranteed fallback.
     n = len(core)
-    sum_v, dense, bound, _ = core_shape(core, cap)
-    if sum([w for w, _ in core]) <= cap:
+    sum_v, dense, bound, _, sum_w = core_shape(core, cap)
+    if sum_w <= cap:
         return sum_v
     half = (n + 1) // 2
     dp_ok = dense <= 4_000_000
