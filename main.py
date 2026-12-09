@@ -143,7 +143,7 @@ def solve_mitm(items, cap, shift, mask, budget, abort_ns):
         if v > running:
             running = v
         append(running)
-    if len(first) < 2048:
+    if len(first) < 1024:
         # Small pools: a C bisect per key beats a Python sweep.
         # The 2048 cut was retuned from 512 on paired timings
         # (ratios 0.99-1.00 across the MITM families; 256 and
